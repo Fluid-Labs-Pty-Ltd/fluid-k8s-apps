@@ -30,12 +30,26 @@ spec:
         fsGroup: 65535
       containers:
         - name: fluid-maestro
-          image: australia-southeast2-docker.pkg.dev/fluidhq/public/maestro:v2026.11.1 
+          image: australia-southeast2-docker.pkg.dev/fluidhq/public-dev/maestro:a019e16
           # image: australia-southeast2-docker.pkg.dev/fluidhq/public-dev/maestro:latest
           imagePullPolicy: Always
           env:
             - name: LOG_LEVEL
               value: debug
+            # OpenTelemetry tracing: export over OTLP gRPC to the fluid-telemetry agent
+            # on this node (DaemonSet hostPort 14317), which forwards the traces on.
+            # Maestro only starts the SDK when OTEL_EXPORTER_OTLP_ENDPOINT is set; the
+            # http:// scheme means plaintext gRPC to the local agent.
+            - name: NODE_IP
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.hostIP
+            - name: OTEL_EXPORTER_OTLP_ENDPOINT
+              value: http://$(NODE_IP):14317
+            - name: OTEL_EXPORTER_OTLP_PROTOCOL
+              value: grpc
+            - name: OTEL_SERVICE_NAME
+              value: fluid-maestro
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
