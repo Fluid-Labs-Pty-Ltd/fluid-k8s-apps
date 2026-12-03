@@ -22,7 +22,8 @@ trap 'rm -rf "$WORK"' EXIT
 
 RENDERERS="kustomize helm"
 RISKS="data-loss outage outage-recovery degraded low"
-POLICY_KEYS="path renderer compareLegacy risk prune review rationale note"
+SYNCS="automated manual"
+POLICY_KEYS="path renderer compareLegacy risk prune sync review rationale note"
 
 rc=0
 broken=0
@@ -59,7 +60,7 @@ load_policy() {
     # every app.
     yq '.applications | to_entries | .[]
         | [.key, (.value | keys | join(",")), .value.path, .value.renderer,
-           .value.compareLegacy, .value.prune, .value.risk]
+           .value.compareLegacy, .value.prune, .value.risk, .value.sync]
         | join("|")' "$(native "$POLICY")" > "$WORK/policy" \
         || die "yq failed reading $POLICY"
     [[ -s $WORK/policy ]] || die "$POLICY declares no applications"
@@ -77,6 +78,7 @@ policy() { # app field
     local n
     case $2 in
         path) n=3 ;; renderer) n=4 ;; compareLegacy) n=5 ;; prune) n=6 ;; risk) n=7 ;;
+        sync) n=8 ;;
         *) die "policy(): unknown field '$2'" ;;
     esac
     awk -F'|' -v a="$1" -v n="$n" '$1==a {print $n; exit}' "$WORK/policy"
@@ -86,10 +88,10 @@ policy() { # app field
 # with no versions/ directory — which is all of them today — had its renderer,
 # compareLegacy and key spelling validated by nothing.
 validate_policy() {
-    local app keys path renderer legacy prune risk k
+    local app keys path renderer legacy prune risk sync k
     # Not tab-delimited: tab is IFS whitespace, so read collapses runs of it and an
     # absent field silently shifts every field after it.
-    while IFS='|' read -r app keys path renderer legacy prune risk; do
+    while IFS='|' read -r app keys path renderer legacy prune risk sync; do
         [[ -n $app ]] || continue
 
         [[ -n $path ]] || fail "$app: ci/app-policy.yaml declares no path"
@@ -102,10 +104,21 @@ validate_policy() {
             *) fail "$app: ci/app-policy.yaml compareLegacy must be true or false, got '$legacy'" ;;
         esac
 
-        case $prune in
-            true|false) ;;
-            *) fail "$app: ci/app-policy.yaml declares no prune value" ;;
-        esac
+        [[ -z $sync ]] || has "$SYNCS" "$sync" \
+            || fail "$app: ci/app-policy.yaml sync '$sync' is not one of: $SYNCS"
+
+        # A manual-sync Application has no automated block, so there is no prune
+        # setting to classify. A prune value there would read as a decision nobody
+        # can find in the manifest.
+        if [[ $sync == manual ]]; then
+            [[ -z $prune ]] \
+                || fail "$app: ci/app-policy.yaml declares prune for a sync: manual app — there is no automated prune to classify"
+        else
+            case $prune in
+                true|false) ;;
+                *) fail "$app: ci/app-policy.yaml declares no prune value" ;;
+            esac
+        fi
 
         has "$RISKS" "$risk" \
             || fail "$app: ci/app-policy.yaml risk '$risk' is not one of: $RISKS"
@@ -123,7 +136,7 @@ validate_policy() {
 check_prune() {
     load_policy
 
-    local seen=() m=() f yml base kind name got path destns want ppath
+    local seen=() m=() f yml base kind name got path destns auto want ppath
     : > "$WORK/index"
 
     # .yaml is the repository convention. Supporting only it without rejecting .yml
@@ -139,15 +152,20 @@ check_prune() {
         # Outside $( ) for the same reason as load_policy: read through command
         # substitution, a parse failure returns an empty kind that reads as "not an
         # Application" and the file is skipped as a pass.
-        if ! yq '[.kind // "", .metadata.name // "", .spec.syncPolicy.automated.prune,
-                  .spec.source.path // "", .spec.destination.namespace // ""] | .[]' \
+        #
+        # The automated test comes first: yq materialises a path as it traverses it, so
+        # reading .automated.prune before it would report every manifest as automated.
+        if ! yq '[(.spec.syncPolicy.automated != null), .kind // "", .metadata.name // "",
+                  .spec.syncPolicy.automated.prune, .spec.source.path // "",
+                  .spec.destination.namespace // ""] | .[]' \
             "$(native "$f")" > "$WORK/manifest" 2>"$WORK/manifest.err"; then
             broke "$base: yq could not read it — $(head -n1 "$WORK/manifest.err")"
             continue
         fi
 
         mapfile -t m < "$WORK/manifest"
-        kind=${m[0]-}; name=${m[1]-}; got=${m[2]-}; path=${m[3]-}; destns=${m[4]-}
+        auto=${m[0]-}; kind=${m[1]-}; name=${m[2]-}; got=${m[3]-}; path=${m[4]-}
+        destns=${m[5]-}
 
         [[ $kind == Application ]] || continue
         if [[ -z $name ]]; then
@@ -170,6 +188,16 @@ check_prune() {
         if ! grep -qxF "$name" "$WORK/apps"; then
             fail "$name: no entry in ci/app-policy.yaml"
             continue
+        fi
+
+        # sync: manual means the Application must not sync itself. Checked against the
+        # manifest so an automated block added later cannot hide behind the policy.
+        if [[ $(policy "$name" sync) == manual ]]; then
+            if [[ $auto == true ]]; then
+                fail "$name: has spec.syncPolicy.automated, ci/app-policy.yaml requires sync: manual"
+            else
+                pass "$name: sync=manual"
+            fi
         fi
 
         want=$(policy "$name" prune)

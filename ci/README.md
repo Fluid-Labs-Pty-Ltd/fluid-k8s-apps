@@ -42,6 +42,11 @@ the same list, without either side needing the other's access.
 - **`prune` matches the classification**, in both directions. An Application with no
   entry fails, and an entry with no Application fails — a stale classification is how
   a file like this stops being believed.
+- **`sync: manual` matches the manifest.** An entry marked `sync: manual` is for an
+  Application with no `syncPolicy.automated` block, synced only by hand. It must not
+  declare `prune`, since nothing prunes automatically, and the check fails if the
+  manifest has an automated block. Without `sync: manual`, a missing automated block
+  is a prune mismatch as before, so neither side can drift silently.
 - **`spec.source.path` exists in the repo.** A dead path only ever surfaces as a
   ComparisonError inside a cluster, so nothing catches it here otherwise. The calico
   Application pointed at a directory moved in early 2023 and went unnoticed for two

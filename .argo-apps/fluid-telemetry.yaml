@@ -1,0 +1,52 @@
+# OpenTelemetry collectors (agent DaemonSet + cluster collector). See
+# fluid-telemetry/values.yaml.
+#
+# Deliberately NOT listed in .argo-apps/kustomization.yaml, so it is not in the
+# argo-apps.yaml bundle every cluster gets. The build still publishes this file on
+# its own (apps/fluid-telemetry.yaml, branch filled in) for installing by hand:
+#
+#   kubectl apply -f fluid-telemetry.yaml   # then sync it manually in ArgoCD
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  labels:
+    fluid: "true"
+    category: system
+  annotations:
+    fluidhq.io/display: "Fluid Telemetry"
+  name: fluid-telemetry
+  namespace: argocd
+spec:
+  destination:
+    namespace: fluid-telemetry
+    server: https://kubernetes.default.svc
+  project: default
+  source:
+    helm:
+      valueFiles:
+        - values.yaml
+    path: fluid-telemetry
+    repoURL: "https://github.com/Fluid-Labs-Pty-Ltd/fluid-k8s-apps"
+    targetRevision: BRANCHREPLACEMENT
+  # No automated block: manual sync only while this is trialled on test clusters.
+  # The collector ConfigMaps are meant to be edited live (to add an exporter), so
+  # their data is ignored, and RespectIgnoreDifferences stops a manual sync from
+  # reverting those edits. The fluid-telemetry-export Secret is created by hand and
+  # never rendered from git, so ArgoCD does not track it.
+  syncPolicy:
+    syncOptions:
+      - CreateNamespace=true
+      - RespectIgnoreDifferences=true
+  ignoreDifferences:
+    - group: ""
+      kind: ConfigMap
+      name: fluid-telemetry-agent
+      namespace: fluid-telemetry
+      jsonPointers:
+        - /data
+    - group: ""
+      kind: ConfigMap
+      name: fluid-telemetry-cluster
+      namespace: fluid-telemetry
+      jsonPointers:
+        - /data

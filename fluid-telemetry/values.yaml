@@ -1,0 +1,449 @@
+# fluid-telemetry: two collectors from the upstream opentelemetry-collector chart.
+#
+#   agent    DaemonSet. Pod logs from the namespaces we deploy, kubelet metrics, and
+#            OTLP from workloads on the node (hostPort 14317/14318).
+#   cluster  Deployment, one replica. Kubernetes events and cluster-level metrics.
+#
+# Everything currently exports to `nop`: we collect it all and send it nowhere. To
+# try an exporter on a test cluster, edit the live ConfigMaps (the Argo Application
+# ignores their data, so a manual sync will not revert the edits):
+#
+#   fluid-telemetry-agent
+#   fluid-telemetry-cluster
+#
+# then `kubectl -n fluid-telemetry rollout restart ds/fluid-telemetry-agent
+# deploy/fluid-telemetry-cluster`. The pods' config checksum comes from these values,
+# not the live ConfigMap, so an edit alone does not restart them.
+#
+# Credentials for an exporter go in a Secret named `fluid-telemetry-export` in this
+# namespace. Both collectors load it as environment variables (optional, so it can
+# be absent), e.g. reference ${env:EXPORT_ENDPOINT} / ${env:EXPORT_TOKEN} in config.
+#
+# Ports are non-standard on purpose: fluid-os nodes run their own agent collector on
+# 4317/4318 on the host network. OTLP gRPC 14317, OTLP HTTP 14318, health 13133,
+# self-metrics 18888.
+#
+# Image: upstream opentelemetry-collector-k8s for now. Our gateway-collector image
+# lacks filelog, k8sobjects, k8s_cluster, kubeletstats and nop; a client-k8s
+# distribution of fluid-otel-auth-extension (with the SPIFFE extension) will replace
+# it. Swapping means changing image.* and command.name in both sections.
+#
+# Config is given as `alternateConfig`, not `config`: as a subchart, Helm cannot
+# remove the chart's default config with null (helm/helm#12879), so jaeger, zipkin
+# and the debug exporter would leak in. alternateConfig is used as-is; the presets
+# below still add their receivers/processors on top. Component names use the
+# current spellings (file_log, kubelet_stats, k8s_attributes) so these blocks merge
+# with what the presets generate.
+
+agent:
+  mode: daemonset
+  # The chart suffixes the DaemonSet and its ConfigMap with -agent, giving
+  # fluid-telemetry-agent for both.
+  fullnameOverride: fluid-telemetry
+
+  image:
+    repository: ghcr.io/open-telemetry/opentelemetry-collector-releases/opentelemetry-collector-k8s
+    tag: "0.165.0"
+  command:
+    name: otelcol-k8s
+
+  presets:
+    # k8s_attributes processor + RBAC. Filtered to this node via K8S_NODE_NAME.
+    kubernetesAttributes:
+      enabled: true
+      extractAllPodLabels: true
+      extractAllPodAnnotations: true
+    # kubelet_stats receiver + RBAC.
+    kubeletMetrics:
+      enabled: true
+    # file_log receiver + /var/log/pods mounts. The include list is narrowed below.
+    logsCollection:
+      enabled: true
+      # Persist read offsets in /var/lib/otelcol on the node so restarts don't
+      # re-send logs. Makes the collector run as root to write the host dir.
+      storeCheckpoints: true
+
+  # Required for the kubelet_stats cpu/memory utilization metrics.
+  clusterRole:
+    create: true
+    rules:
+      - apiGroups: [""]
+        resources: ["nodes/proxy"]
+        verbs: ["get"]
+
+  extraEnvsFrom:
+    - secretRef:
+        name: fluid-telemetry-export
+        optional: true
+
+  # Run on every node, control plane included.
+  tolerations:
+    - operator: Exists
+
+  ports:
+    otlp:
+      enabled: true
+      containerPort: 14317
+      servicePort: 14317
+      hostPort: 14317
+      protocol: TCP
+      appProtocol: grpc
+    otlp-http:
+      enabled: true
+      containerPort: 14318
+      servicePort: 14318
+      hostPort: 14318
+      protocol: TCP
+    jaeger-compact:
+      enabled: false
+    jaeger-thrift:
+      enabled: false
+    jaeger-grpc:
+      enabled: false
+    zipkin:
+      enabled: false
+    metrics:
+      enabled: false
+      containerPort: 18888
+      servicePort: 18888
+      protocol: TCP
+
+  resources:
+    # Requests only drive scheduling; matches the fluid-dev collectors.
+    requests:
+      cpu: 50m
+      memory: 128Mi
+    # The chart sets GOMEMLIMIT to 80% of this; memory_limiter works against it.
+    limits:
+      memory: 512Mi
+
+  alternateConfig:
+    extensions:
+      # Mandatory: the chart's liveness/readiness probes hit it.
+      health_check:
+        endpoint: ${env:MY_POD_IP}:13133
+
+    receivers:
+      otlp:
+        protocols:
+          grpc:
+            endpoint: ${env:MY_POD_IP}:14317
+          http:
+            endpoint: ${env:MY_POD_IP}:14318
+
+      # Merged over the logsCollection preset. Only the namespaces we deploy:
+      # /var/log/pods/<namespace>_<pod>_<uid>/<container>/<n>.log
+      file_log:
+        include:
+          - /var/log/pods/kube-system_*/*/*.log
+          - /var/log/pods/fluid-system_*/*/*.log
+          - /var/log/pods/fluid-tunnel_*/*/*.log
+          - /var/log/pods/longhorn-system_*/*/*.log
+          - /var/log/pods/kubevirt_*/*/*.log
+          - /var/log/pods/cdi_*/*/*.log
+          - /var/log/pods/argocd_*/*/*.log
+          - /var/log/pods/metallb-system_*/*/*.log
+          - /var/log/pods/projectcontour_*/*/*.log
+          - /var/log/pods/cluster-network-addons_*/*/*.log
+          - /var/log/pods/cockroach-operator-system_*/*/*.log
+
+      # Merged over the kubeletMetrics preset.
+      kubelet_stats:
+        endpoint: https://${env:K8S_NODE_IP}:10250
+        insecure_skip_verify: true # most clusters use self-signed kubelet certs
+        collection_interval: 30s
+        metric_groups:
+          - node
+          - pod
+        metrics:
+          k8s.node.uptime:
+            enabled: true
+          k8s.pod.uptime:
+            enabled: true
+          k8s.pod.cpu_limit_utilization:
+            enabled: true
+          k8s.pod.cpu_request_utilization:
+            enabled: true
+          k8s.pod.memory_limit_utilization:
+            enabled: true
+          k8s.pod.memory_request_utilization:
+            enabled: true
+
+    processors:
+      # Percentages of the container memory limit (GOMEMLIMIT is set from it too).
+      memory_limiter:
+        check_interval: 1s
+        limit_percentage: 80
+        spike_limit_percentage: 25
+
+      # If you switch to an otelarrow exporter, batch in the exporter's
+      # sending_queue instead and drop this from the pipelines (fluid-dev learned
+      # that double batching hurts).
+      batch:
+        send_batch_size: 8192
+        send_batch_max_size: 16384
+        timeout: 5s
+
+      # Edit per cluster.
+      resource/cluster:
+        attributes:
+          - key: k8s.cluster.name
+            value: "unset"
+            action: insert
+
+      attributes/metrics-add-source:
+        actions:
+          - key: metric-src
+            action: insert
+            value: k8s-daemonset
+
+      transform/logs:
+        error_mode: ignore
+        log_statements:
+          - context: log
+            statements:
+              # Parse JSON log bodies.
+              - merge_maps(attributes, ParseJSON(body), "upsert") where IsMatch(body, "^\\{.*\\}$")
+              # Parse key=value bodies, e.g. time=... level=info msg=...
+              - merge_maps(attributes, ParseKeyValue(body), "upsert") where IsMatch(body, "time=.*msg=.*")
+              # Severity from an extracted string level.
+              - set(severity_text, attributes["level"]) where IsString(attributes["level"])
+              # Correlate with traces where the app logs them.
+              - set(span_id.string, attributes["span_id"]) where IsString(attributes["span_id"])
+              - set(trace_id.string, attributes["trace_id"]) where IsString(attributes["trace_id"])
+
+      transform/set_service_name:
+        error_mode: ignore
+        log_statements:
+          - context: resource
+            statements:
+              - set(attributes["service.name"], attributes["container.image.name"]) where attributes["service.name"] == nil and attributes["container.image.name"] != nil
+
+    exporters:
+      nop: {}
+      # Example, once the fluid-telemetry-export Secret exists:
+      # otlp/custom:
+      #   endpoint: ${env:EXPORT_ENDPOINT}
+      #   headers:
+      #     authorization: "Bearer ${env:EXPORT_TOKEN}"
+
+    service:
+      telemetry:
+        metrics:
+          readers:
+            - pull:
+                exporter:
+                  prometheus:
+                    host: ${env:MY_POD_IP}
+                    port: 18888
+      extensions:
+        - health_check
+      # memory_limiter goes first everywhere. k8s_attributes is listed explicitly
+      # so the preset does not prepend it ahead of memory_limiter.
+      pipelines:
+        traces:
+          receivers: [otlp]
+          processors: [memory_limiter, k8s_attributes, resource/cluster, batch]
+          exporters: [nop]
+        metrics:
+          receivers: [otlp]
+          processors: [memory_limiter, k8s_attributes, resource/cluster, attributes/metrics-add-source, batch]
+          exporters: [nop]
+        logs:
+          receivers: [otlp]
+          processors: [memory_limiter, k8s_attributes, resource/cluster, transform/logs, transform/set_service_name, batch]
+          exporters: [nop]
+
+cluster:
+  mode: deployment
+  fullnameOverride: fluid-telemetry-cluster
+  # Exactly one: more would duplicate every event and cluster metric.
+  replicaCount: 1
+
+  image:
+    repository: ghcr.io/open-telemetry/opentelemetry-collector-releases/opentelemetry-collector-k8s
+    tag: "0.165.0"
+  command:
+    name: otelcol-k8s
+
+  presets:
+    # k8s_cluster receiver + RBAC.
+    clusterMetrics:
+      enabled: true
+    # k8sobjects receiver watching events.k8s.io events + RBAC.
+    kubernetesEvents:
+      enabled: true
+
+  extraEnvsFrom:
+    - secretRef:
+        name: fluid-telemetry-export
+        optional: true
+
+  ports:
+    otlp:
+      enabled: true
+      containerPort: 14317
+      servicePort: 14317
+      protocol: TCP
+      appProtocol: grpc
+    otlp-http:
+      enabled: true
+      containerPort: 14318
+      servicePort: 14318
+      protocol: TCP
+    jaeger-compact:
+      enabled: false
+    jaeger-thrift:
+      enabled: false
+    jaeger-grpc:
+      enabled: false
+    zipkin:
+      enabled: false
+    metrics:
+      enabled: false
+      containerPort: 18888
+      servicePort: 18888
+      protocol: TCP
+
+  resources:
+    requests:
+      cpu: 50m
+      memory: 128Mi
+    limits:
+      memory: 512Mi
+
+  alternateConfig:
+    extensions:
+      health_check:
+        endpoint: ${env:MY_POD_IP}:13133
+
+    receivers:
+      otlp:
+        protocols:
+          grpc:
+            endpoint: ${env:MY_POD_IP}:14317
+          http:
+            endpoint: ${env:MY_POD_IP}:14318
+
+      # Merged over the clusterMetrics preset.
+      k8s_cluster:
+        collection_interval: 30s
+        metrics:
+          # Replicaset metrics are high volume, low signal.
+          k8s.replicaset.desired:
+            enabled: false
+          k8s.replicaset.available:
+            enabled: false
+          k8s.pod.phase:
+            enabled: true
+          k8s.statefulset.current_pods:
+            enabled: true
+          k8s.statefulset.desired_pods:
+            enabled: true
+          k8s.statefulset.ready_pods:
+            enabled: true
+          k8s.statefulset.updated_pods:
+            enabled: true
+          k8s.container.cpu_limit:
+            enabled: true
+          k8s.container.cpu_request:
+            enabled: true
+          k8s.container.ephemeralstorage_limit:
+            enabled: true
+          k8s.container.ephemeralstorage_request:
+            enabled: true
+          k8s.container.memory_limit:
+            enabled: true
+          k8s.container.memory_request:
+            enabled: true
+          k8s.container.ready:
+            enabled: true
+          k8s.container.restarts:
+            enabled: true
+          k8s.container.storage_limit:
+            enabled: true
+          k8s.container.storage_request:
+            enabled: true
+
+    processors:
+      memory_limiter:
+        check_interval: 1s
+        limit_percentage: 80
+        spike_limit_percentage: 25
+
+      batch:
+        send_batch_size: 8192
+        send_batch_max_size: 16384
+        timeout: 5s
+
+      # Edit per cluster.
+      resource/cluster:
+        attributes:
+          - key: k8s.cluster.name
+            value: "unset"
+            action: insert
+
+      resource/k8s-events:
+        attributes:
+          - key: service.name
+            value: "k8s-events"
+            action: insert
+
+      attributes/metrics-add-source:
+        actions:
+          - key: metric-src
+            action: insert
+            value: k8s-cluster
+
+      transform/events:
+        error_mode: ignore
+        log_statements:
+          - context: log
+            statements:
+              # adds a new watch-type attribute from the body if it exists
+              - set(attributes["watch-type"], body["type"]) where IsMap(body) and body["type"] != nil
+
+              # create new attributes from the body if the body is an object
+              - merge_maps(attributes, body, "upsert") where IsMap(body) and body["object"] == nil
+              - merge_maps(attributes, body["object"], "upsert") where IsMap(body) and body["object"] != nil
+
+              # Transform the attributes so that the log events use the k8s.* semantic conventions
+              - merge_maps(attributes, attributes["metadata"], "upsert") where IsMap(attributes["metadata"])
+              - set(attributes["k8s.pod.name"], attributes["regarding"]["name"]) where attributes["regarding"]["kind"] == "Pod"
+              - set(attributes["k8s.node.name"], attributes["regarding"]["name"]) where attributes["regarding"]["kind"] == "Node"
+              - set(attributes["k8s.job.name"], attributes["regarding"]["name"]) where attributes["regarding"]["kind"] == "Job"
+              - set(attributes["k8s.cronjob.name"], attributes["regarding"]["name"]) where attributes["regarding"]["kind"] == "CronJob"
+              - set(attributes["k8s.namespace.name"], attributes["regarding"]["namespace"]) where attributes["regarding"]["kind"] == "Pod" or attributes["regarding"]["kind"] == "Job" or attributes["regarding"]["kind"] == "CronJob"
+
+              # Transform the type attributes into OpenTelemetry Severity types.
+              - set(severity_text, attributes["type"]) where attributes["type"] == "Normal" or attributes["type"] == "Warning"
+              - set(severity_number, SEVERITY_NUMBER_INFO) where attributes["type"] == "Normal"
+              - set(severity_number, SEVERITY_NUMBER_WARN) where attributes["type"] == "Warning"
+
+              # Set body.string from note attribute for display in telemetry
+              - set(body.string, attributes["note"]) where attributes["note"] != nil
+
+    exporters:
+      nop: {}
+
+    service:
+      telemetry:
+        metrics:
+          readers:
+            - pull:
+                exporter:
+                  prometheus:
+                    host: ${env:MY_POD_IP}
+                    port: 18888
+      extensions:
+        - health_check
+      # The presets append k8s_cluster to metrics and k8sobjects to logs.
+      pipelines:
+        metrics:
+          receivers: [otlp]
+          processors: [memory_limiter, resource/cluster, attributes/metrics-add-source, batch]
+          exporters: [nop]
+        logs:
+          receivers: [otlp]
+          processors: [memory_limiter, resource/cluster, resource/k8s-events, transform/events, batch]
+          exporters: [nop]
