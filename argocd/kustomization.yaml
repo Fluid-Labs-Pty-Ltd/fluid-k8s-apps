@@ -5,4 +5,5 @@ resources:
   - argocd-namespace.yaml
 patchesStrategicMerge:
   - argocd-configmap.yaml
+  - argocd-rbac-cm.yaml
 namespace: argocd
