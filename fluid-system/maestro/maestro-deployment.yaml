@@ -37,15 +37,13 @@ spec:
             - name: LOG_LEVEL
               value: debug
             # OpenTelemetry tracing: export over OTLP gRPC to the fluid-telemetry agent
-            # on this node (DaemonSet hostPort 14317), which forwards the traces on.
-            # Maestro only starts the SDK when OTEL_EXPORTER_OTLP_ENDPOINT is set; the
-            # http:// scheme means plaintext gRPC to the local agent.
-            - name: NODE_IP
-              valueFrom:
-                fieldRef:
-                  fieldPath: status.hostIP
+            # on this node, which forwards the traces on. The agent's Service has
+            # internalTrafficPolicy: Local, so it only routes to the agent on the same
+            # node (our Cilium does not forward hostPorts, so <nodeIP>:14317 does not
+            # work). Maestro only starts the SDK when OTEL_EXPORTER_OTLP_ENDPOINT is
+            # set; the http:// scheme means plaintext gRPC.
             - name: OTEL_EXPORTER_OTLP_ENDPOINT
-              value: http://$(NODE_IP):14317
+              value: http://fluid-telemetry.fluid-telemetry.svc.cluster.local:14317
             - name: OTEL_EXPORTER_OTLP_PROTOCOL
               value: grpc
             - name: OTEL_SERVICE_NAME

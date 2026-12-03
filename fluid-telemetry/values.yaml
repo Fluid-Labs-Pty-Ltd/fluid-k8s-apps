@@ -1,7 +1,8 @@
 # fluid-telemetry: two collectors from the upstream opentelemetry-collector chart.
 #
 #   agent    DaemonSet. Pod logs from the namespaces we deploy, kubelet metrics, and
-#            OTLP from workloads on the node (hostPort 14317/14318).
+#            OTLP from workloads on the node, via the node-local Service
+#            fluid-telemetry.fluid-telemetry.svc:14317/14318 (see agent.service).
 #   cluster  Deployment, one replica. Kubernetes events and cluster-level metrics.
 #
 # Everything currently exports to `nop`: we collect it all and send it nowhere. To
@@ -79,6 +80,17 @@ agent:
   # Run on every node, control plane included.
   tolerations:
     - operator: Exists
+
+  # Workloads send OTLP to the Service `fluid-telemetry` (the chart names it after
+  # fullnameOverride), e.g. http://fluid-telemetry.fluid-telemetry.svc.cluster.local:14317.
+  # internalTrafficPolicy: Local keeps that traffic on the sender's node, so it reaches
+  # the agent on the same node and gets that node's k8s attributes. This replaces
+  # sending to <nodeIP>:<hostPort>: our Cilium (hostPort.enabled false, no portmap
+  # chaining) does not forward hostPorts. The hostPorts below stay declared for a CNI
+  # that does, but nothing in our clusters relies on them.
+  service:
+    enabled: true
+    internalTrafficPolicy: Local
 
   ports:
     otlp:
