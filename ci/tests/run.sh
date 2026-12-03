@@ -370,6 +370,99 @@ EOF
 repo_case 1 "$R" "a policy entry with no prune value is rejected" \
     "FAIL  app: ci/app-policy.yaml declares no prune value"
 
+# sync: manual — an Application with no automated block, synced by hand. It has no
+# prune setting, so the policy must not claim one, and the manifest must really be
+# manual.
+manual_manifest() { # root name path
+    mkdir -p "$1/.argo-apps" "$1/$3"
+    cat > "$1/.argo-apps/$2.yaml" <<EOF
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: $2
+spec:
+  destination:
+    namespace: manual-ns
+  source:
+    path: $3
+  syncPolicy:
+    syncOptions:
+      - CreateNamespace=true
+EOF
+}
+
+R=$(repo manual-sync)
+cat > "$R/ci/app-policy.yaml" <<'EOF'
+version: 1
+applications:
+  app:
+    path: app
+    risk: low
+    sync: manual
+    rationale: fixture
+EOF
+manual_manifest "$R" app app
+repo_case 0 "$R" "a sync: manual app with no automated block passes without a prune value" \
+    "ok    app: sync=manual"
+
+R=$(repo manual-sync-automated)
+cat > "$R/ci/app-policy.yaml" <<'EOF'
+version: 1
+applications:
+  app:
+    path: app
+    risk: low
+    sync: manual
+    rationale: fixture
+EOF
+app_manifest "$R" app app
+repo_case 1 "$R" "a sync: manual app whose manifest has an automated block fails" \
+    "FAIL  app: has spec.syncPolicy.automated, ci/app-policy.yaml requires sync: manual"
+
+R=$(repo manual-sync-prune)
+cat > "$R/ci/app-policy.yaml" <<'EOF'
+version: 1
+applications:
+  app:
+    path: app
+    risk: low
+    sync: manual
+    prune: false
+    rationale: fixture
+EOF
+manual_manifest "$R" app app
+repo_case 1 "$R" "a sync: manual policy entry that also declares prune is rejected" \
+    "FAIL  app: ci/app-policy.yaml declares prune for a sync: manual app"
+
+R=$(policy_repo bad-sync <<'EOF'
+version: 1
+applications:
+  app:
+    path: app
+    risk: low
+    prune: true
+    sync: manaul
+    rationale: fixture
+EOF
+)
+repo_case 1 "$R" "an unknown sync value is rejected" \
+    "FAIL  app: ci/app-policy.yaml sync 'manaul' is not one of"
+
+# Without sync: manual, a missing automated block is still a prune mismatch.
+R=$(repo automated-missing)
+cat > "$R/ci/app-policy.yaml" <<'EOF'
+version: 1
+applications:
+  app:
+    path: app
+    risk: low
+    prune: true
+    rationale: fixture
+EOF
+manual_manifest "$R" app app
+repo_case 1 "$R" "an app not declared sync: manual must have an automated block" \
+    "FAIL  app: prune is unset, ci/app-policy.yaml requires true"
+
 # One unrenderable app used to end the sweep, leaving every app after it unchecked with
 # nothing said about it.
 R=$(repo sweep)

@@ -23,6 +23,11 @@
 #
 # review: pending   marks a classification that still needs a decision. The value
 #                   below is what CI enforces today, not a settled position.
+#
+# sync: manual      the Application has no syncPolicy.automated block and is only ever
+#                   synced by hand. Such an entry declares no prune (there is no
+#                   automated prune to classify), and CI fails if the manifest gains an
+#                   automated block. Absent means automated.
 
 version: 1
 
@@ -135,3 +140,13 @@ applications:
     risk: low
     prune: true
     rationale: Metrics only. No workload depends on it to keep running.
+
+  fluid-telemetry:
+    path: fluid-telemetry
+    renderer: helm
+    risk: low
+    sync: manual
+    rationale: >-
+      OpenTelemetry collectors, trialled by hand on test clusters and not in the
+      argo-apps bundle. Manual sync so live ConfigMap edits (test exporters) are only
+      ever touched by a deliberate sync. Telemetry only; no workload depends on it.

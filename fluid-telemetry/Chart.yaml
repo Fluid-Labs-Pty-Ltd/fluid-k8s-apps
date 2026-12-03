@@ -1,0 +1,21 @@
+apiVersion: v2
+name: fluid-telemetry
+description: >-
+  OpenTelemetry collectors for Fluid clusters - a per-node agent (DaemonSet) and a
+  single cluster collector (Deployment) - both from the upstream opentelemetry-collector
+  chart, configured in values.yaml.
+type: application
+version: 0.1.0
+# Chart 0.183.2 ships collector 0.165.0, the same OTel line as our
+# fluid-otel-auth-extension collectors.
+appVersion: "0.165.0"
+
+dependencies:
+  - name: opentelemetry-collector
+    alias: agent
+    version: 0.183.2
+    repository: https://open-telemetry.github.io/opentelemetry-helm-charts
+  - name: opentelemetry-collector
+    alias: cluster
+    version: 0.183.2
+    repository: https://open-telemetry.github.io/opentelemetry-helm-charts
