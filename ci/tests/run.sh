@@ -551,4 +551,115 @@ helm_case 1 "$D" "a version dropping a CRD fails, so --include-crds is in effect
     "FAIL  $D/versions/v2 renders a subset" \
     "v1|ConfigMap|kube-system|widgets.example.com"
 
+# ------------------------------------------------------------ cni-exclusive lint
+
+echo "-- cni-exclusive"
+
+# The three places the Cilium chart has rendered the setting: cilium-config (1.14+),
+# the agent argument (1.12), and the cni-install.sh postStart command (1.13).
+cni_raw() { # dir form value
+    case $2 in
+        configmap) printf -- '---\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: cilium-config\ndata:\n  cni-exclusive: "%s"\n' "$3" ;;
+        arg)       printf -- '---\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: agent-args\ndata:\n  args: "--cni-exclusive=%s"\n' "$3" ;;
+        poststart) printf -- '---\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: agent-hook\ndata:\n  command: "/cni-install.sh --enable-debug=false --cni-exclusive=%s --log-file=/var/run/cilium/cilium-cni.log"\n' "$3" ;;
+    esac >> "$1/.stub-raw"
+}
+
+cni_case() { # want-exit dir description [expected-substring...]
+    local want=$1 dir=$2 desc=$3; shift 3
+    local out status
+    out=$(PATH="$STUB_BIN:$PATH" bash "$CI/check.sh" cni "$dir" helm kube-system cilium 2>&1)
+    status=$?
+    check "$want" "$desc" "$out" "$status" "$@"
+}
+
+D=$TMP/cni-forms
+helm_chart "$D"
+helm_chart "$D/versions/v1"
+helm_chart "$D/versions/v2"
+cni_raw "$D" configmap false
+cni_raw "$D/versions/v1" arg false
+cni_raw "$D/versions/v2" poststart false
+cni_case 0 "$D" "cni-exclusive=false passes in every form the chart has rendered it" \
+    "ok    $D: cni-exclusive=false" \
+    "ok    $D/versions/v1: cni-exclusive=false" \
+    "ok    $D/versions/v2: cni-exclusive=false"
+
+# Leaving the value out is the failure the lint exists for: the chart default is true.
+D=$TMP/cni-missing
+helm_chart "$D" alpha
+helm_chart "$D/versions/v1" alpha
+cni_raw "$D" configmap false
+cni_case 1 "$D" "a version rendering no cni-exclusive setting fails" \
+    "ok    $D: cni-exclusive=false" \
+    "FAIL  $D/versions/v1 renders no cni-exclusive setting"
+
+D=$TMP/cni-true
+helm_chart "$D"
+cni_raw "$D" arg true
+cni_case 1 "$D" "the legacy path rendering cni-exclusive=true fails" \
+    "FAIL  $D renders cni-exclusive=true"
+
+D=$TMP/cni-mixed
+helm_chart "$D"
+cni_raw "$D" configmap false
+cni_raw "$D" arg true
+cni_case 1 "$D" "a render carrying both values fails" \
+    "FAIL  $D renders cni-exclusive=false,true"
+
+# Wired from the policy, with no versions/ present: the state an app is in before its
+# first version directory, when the subset check has nothing to compare.
+R=$(repo cni-policy)
+cat > "$R/ci/app-policy.yaml" <<'EOF'
+version: 1
+applications:
+  cni-app:
+    path: cni-app
+    renderer: helm
+    risk: outage
+    prune: false
+    cniExclusive: false
+    rationale: fixture
+EOF
+app_manifest "$R" cni-app cni-app kube-system false
+helm_chart "$R/cni-app"
+out=$(PATH="$STUB_BIN:$PATH" FLUID_REPO_ROOT=$R bash "$CI/check.sh" 2>&1)
+status=$?
+check 1 "cniExclusive: false lints the app with no versions/ directory" "$out" "$status" \
+    "FAIL  $R/cni-app renders no cni-exclusive setting"
+
+# The lint reads the renders the subset check already made rather than running helm
+# twice: legacy plus one version is two templates, not four.
+mkdir -p "$R/cni-app/versions"
+helm_chart "$R/cni-app/versions/v1"
+cni_raw "$R/cni-app" configmap false
+cni_raw "$R/cni-app/versions/v1" configmap false
+: > "$TMP/helm.log"
+out=$(PATH="$STUB_BIN:$PATH" HELM_LOG=$TMP/helm.log FLUID_REPO_ROOT=$R bash "$CI/check.sh" 2>&1)
+status=$?
+check 0 "the lint passes once every render is cni-exclusive=false" "$out" "$status" \
+    "ok    $R/cni-app/versions/v1" \
+    "ok    $R/cni-app: cni-exclusive=false" \
+    "ok    $R/cni-app/versions/v1: cni-exclusive=false"
+templates=$(grep -c '^template ' "$TMP/helm.log")
+if [[ $templates -eq 2 ]]; then
+    report ok "the lint reuses the subset check's renders" ""
+else
+    report fail "the lint reuses the subset check's renders" "helm template ran $templates times, want 2"
+fi
+
+R=$(policy_repo cni-true-policy <<'EOF'
+version: 1
+applications:
+  app:
+    path: app
+    risk: low
+    prune: true
+    cniExclusive: true
+    rationale: fixture
+EOF
+)
+repo_case 1 "$R" "cniExclusive: true is rejected rather than read as a lint switch" \
+    "FAIL  app: ci/app-policy.yaml cniExclusive may only be false, got 'true'"
+
 exit $rc

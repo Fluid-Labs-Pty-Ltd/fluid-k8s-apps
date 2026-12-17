@@ -5,6 +5,7 @@ Run everything locally before pushing:
 ```sh
 bash ci/tests/run.sh    # proves the checks can actually fail
 bash ci/check.sh        # the checks themselves
+bash ci/check.sh cni cni/cilium helm kube-system cilium   # the cni-exclusive lint alone
 ```
 
 Needs `kubectl`, `yq`, and `helm` for helm-rendered apps. Works from Git Bash on
@@ -14,11 +15,16 @@ Helm charts are copied into the check's temporary work directory before
 `helm dependency build` runs, so local checks do not leave `Chart.lock` or
 `charts/` under the source chart.
 
-`ci/tests/run.sh` covers three groups: the checked-in render fixtures, which pin the
-identity format byte for byte against a `.allowed-removals` file; whole-repo cases built
-at run time under `FLUID_REPO_ROOT`, which pin behaviour where the precondition is the
-point of the case; and the helm path, via a stub `helm` in `ci/tests/bin` so the
-arguments and the legacy entry file are testable without a network or a real chart.
+`ci/tests/run.sh` covers four groups:
+
+- the checked-in render fixtures, which pin the identity format byte for byte against a
+  `.allowed-removals` file;
+- whole-repo cases built at run time under `FLUID_REPO_ROOT`, which pin behaviour where
+  the precondition is the point of the case;
+- the helm path, via a stub `helm` in `ci/tests/bin`, so the arguments and the legacy
+  entry file are testable without a network or a real chart;
+- the cni-exclusive lint, through the same stub. A chart's `.stub-raw` is emitted
+  verbatim, which lets each case render the setting in each form the chart has used.
 
 Exit `0` clean, `1` a policy violation, `2` broken tooling or a repo the checks could
 not read — a directory that will not render, a manifest yq cannot parse, a missing
@@ -61,6 +67,16 @@ the same list, without either side needing the other's access.
   least the resources its siblings and the pre-versions path do, and must render at
   least one resource — `kubectl kustomize` exits 0 on a kustomization that resolves to
   nothing, so an empty version would otherwise report `ok`.
+- **`cniExclusive: false` apps never render an exclusive CNI.** Every render of the app,
+  both the pre-versions path and each `versions/<ver>/`, must carry
+  `cni-exclusive=false`. A render with no setting fails too, because Cilium's chart
+  defaults to exclusive. An exclusive Cilium removes Multus' config, and VMs lose
+  their secondary interfaces with nothing failing until one is needed. The check
+  reads the rendered output, not `values.yaml`, because the chart has moved the
+  setting between versions: an agent argument in 1.12, the `cni-install.sh` postStart
+  in 1.13, `cilium-config` from 1.14. Unlike the subset check, it runs whether or not
+  the app has a `versions/` directory. It reuses the renders the subset check already
+  made, so the chart is rendered once per run. Only `false` is accepted as a value.
 
 `renderer` is `kustomize` unless stated, and selects the file treated as the
 pre-versions render: `kustomization.yaml` for kustomize, `Chart.yaml` for helm. Keyed

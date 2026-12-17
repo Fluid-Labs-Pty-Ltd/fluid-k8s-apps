@@ -82,6 +82,19 @@ jobs:
           mkdir -p $HOME/artifacts/apps
           cp $HOME/.argo-apps/*.yaml $HOME/artifacts/apps/
 
+          # Genesis applies raw Cilium before ArgoCD exists, so nothing in a cluster can
+          # render a version directory for it: one artifact per version, at
+          # cilium/<version dir>.yaml. The release name matches the Application's, which
+          # ArgoCD renders with when it takes over.
+          mkdir -p "$HOME/artifacts/cilium"
+          for version in "$HOME"/cni/cilium/versions/*/; do
+            key=$(basename "$version")
+            helm dependency build "$version"
+            helm template cilium "$version" -f "$version/values.yaml" -n kube-system \
+              > "$HOME/artifacts/cilium/$key.yaml"
+          done
+
+          # The legacy artifact, for clusters not yet on a version directory.
           cd "$HOME/cni/cilium/"
           helm dependency build
           helm template . -f values.yaml -n kube-system > "$HOME/artifacts/cilium.yaml"

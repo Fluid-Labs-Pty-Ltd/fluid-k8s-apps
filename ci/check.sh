@@ -5,6 +5,7 @@
 #   bash ci/check.sh                                    every check
 #   bash ci/check.sh prune                              manifests vs ci/app-policy.yaml
 #   bash ci/check.sh render <app-dir> [renderer] [compare-legacy] [namespace] [release]
+#   bash ci/check.sh cni <app-dir> [renderer] [namespace] [release]
 #
 # The render check detects; it does not prevent. ArgoCD reads git directly, so on a push
 # every cluster has already seen the commit before this runs. What it buys is a failed
@@ -23,7 +24,7 @@ trap 'rm -rf "$WORK"' EXIT
 RENDERERS="kustomize helm"
 RISKS="data-loss outage outage-recovery degraded low"
 SYNCS="automated manual"
-POLICY_KEYS="path renderer compareLegacy risk prune sync review rationale note"
+POLICY_KEYS="path renderer compareLegacy risk prune sync cniExclusive review rationale note"
 
 rc=0
 broken=0
@@ -36,6 +37,9 @@ need()   { command -v "$1" >/dev/null || die "$1 not found on PATH"; }
 broke()  { echo "error: $*" >&2; broken=1; }
 detail() { local l; while read -r l; do [[ -n $l ]] && echo "          $l" >&2; done <<< "$1"; }
 has()    { case " $1 " in *" $2 "*) return 0 ;; *) return 1 ;; esac; }
+# One scratch directory per app directory, shared by the subset check and the
+# cni-exclusive lint so a chart is rendered once per run.
+workdir_for() { printf '%s' "$WORK/$(echo "$1" | tr '/\\:' '___')"; }
 
 # Native binaries on Windows cannot read an MSYS path, and this is meant to run locally
 # before pushing, not only in CI.
@@ -60,7 +64,8 @@ load_policy() {
     # every app.
     yq '.applications | to_entries | .[]
         | [.key, (.value | keys | join(",")), .value.path, .value.renderer,
-           .value.compareLegacy, .value.prune, .value.risk, .value.sync]
+           .value.compareLegacy, .value.prune, .value.risk, .value.sync,
+           .value.cniExclusive]
         | join("|")' "$(native "$POLICY")" > "$WORK/policy" \
         || die "yq failed reading $POLICY"
     [[ -s $WORK/policy ]] || die "$POLICY declares no applications"
@@ -78,7 +83,7 @@ policy() { # app field
     local n
     case $2 in
         path) n=3 ;; renderer) n=4 ;; compareLegacy) n=5 ;; prune) n=6 ;; risk) n=7 ;;
-        sync) n=8 ;;
+        sync) n=8 ;; cniExclusive) n=9 ;;
         *) die "policy(): unknown field '$2'" ;;
     esac
     awk -F'|' -v a="$1" -v n="$n" '$1==a {print $n; exit}' "$WORK/policy"
@@ -88,10 +93,10 @@ policy() { # app field
 # with no versions/ directory — which is all of them today — had its renderer,
 # compareLegacy and key spelling validated by nothing.
 validate_policy() {
-    local app keys path renderer legacy prune risk sync k
+    local app keys path renderer legacy prune risk sync cni k
     # Not tab-delimited: tab is IFS whitespace, so read collapses runs of it and an
     # absent field silently shifts every field after it.
-    while IFS='|' read -r app keys path renderer legacy prune risk sync; do
+    while IFS='|' read -r app keys path renderer legacy prune risk sync cni; do
         [[ -n $app ]] || continue
 
         [[ -n $path ]] || fail "$app: ci/app-policy.yaml declares no path"
@@ -122,6 +127,13 @@ validate_policy() {
 
         has "$RISKS" "$risk" \
             || fail "$app: ci/app-policy.yaml risk '$risk' is not one of: $RISKS"
+
+        # Only false is meaningful. Anything else would read as "this app is linted"
+        # while switching the lint off.
+        case $cni in
+            ''|false) ;;
+            *) fail "$app: ci/app-policy.yaml cniExclusive may only be false, got '$cni'" ;;
+        esac
 
         # A misspelled key reads as absent, which is how compareLegacy: false silently
         # becomes compareLegacy: true.
@@ -330,7 +342,7 @@ check_render_dir() { # app-dir renderer compare-legacy [namespace] [release]
         *)         die "unknown renderer '$renderer' for $dir" ;;
     esac
 
-    base=$WORK/$(echo "$dir" | tr '/\\:' '___')
+    base=$(workdir_for "$dir")
     mkdir -p "$base"
     : > "$base/baseline"
 
@@ -342,7 +354,11 @@ check_render_dir() { # app-dir renderer compare-legacy [namespace] [release]
         nver=$((nver+1))
         name=$(basename "$ver")
 
-        if ! render "$ver" "$renderer" "$ns" "$release" | ids > "$base/$name.ids"; then
+        # Kept on disk so the cni-exclusive lint reads the same render instead of
+        # running helm again.
+        if ! render "$ver" "$renderer" "$ns" "$release" > "$base/$name.yaml" \
+            || ! ids < "$base/$name.yaml" > "$base/$name.ids"; then
+            : > "$base/$name.failed"
             broke "$dir/versions/$name does not render"
             unrendered=1
             continue
@@ -366,7 +382,9 @@ check_render_dir() { # app-dir renderer compare-legacy [namespace] [release]
     # running, so it belongs in the baseline. Once deleted, the siblings carry the
     # comparison alone — which is why this cannot be a check against legacy alone.
     if [[ $legacy == true && -f $dir/$entry ]]; then
-        if ! render "$dir" "$renderer" "$ns" "$release" | ids >> "$base/baseline"; then
+        if ! render "$dir" "$renderer" "$ns" "$release" > "$base/.legacy.yaml" \
+            || ! ids < "$base/.legacy.yaml" >> "$base/baseline"; then
+            : > "$base/.legacy.failed"
             broke "$dir does not render"
             unrendered=1
         fi
@@ -413,15 +431,81 @@ check_render_dir() { # app-dir renderer compare-legacy [namespace] [release]
     done
 }
 
+# Cilium's chart defaults to exclusive, and an exclusive Cilium removes every other CNI
+# config on the node. Multus goes with it, so VMs lose their secondary (layer-2)
+# interfaces, and nothing fails until a VM needs one.
+#
+# Checked on the render, not on values.yaml: the chart moves where the setting lands
+# (agent argument in 1.12, the cni-install.sh postStart in 1.13, cilium-config from
+# 1.14), and only the render shows what a cluster actually gets.
+check_cni_exclusive_dir() { # app-dir renderer [namespace] [release]
+    local dir=$1 renderer=$2 ns=${3:-} release=${4:-}
+    local base entry target name label file got checked=0
+
+    [[ -n $release ]] || release=$(basename "$dir")
+    case $renderer in
+        helm)      need helm;    entry=Chart.yaml ;;
+        kustomize) need kubectl; entry=kustomization.yaml ;;
+        *)         die "unknown renderer '$renderer' for $dir" ;;
+    esac
+
+    base=$(workdir_for "$dir")
+    mkdir -p "$base"
+
+    # The legacy path is linted too: it is what every cluster not yet moved to a
+    # version directory runs, and what genesis bootstraps from.
+    for target in "$dir" "$dir"/versions/*/; do
+        target=${target%/}
+        if [[ $target == "$dir" ]]; then
+            [[ -f $dir/$entry ]] || continue
+            name=.legacy
+            label=$dir
+        else
+            [[ -d $target ]] || continue
+            name=$(basename "$target")
+            label=$dir/versions/$name
+        fi
+        checked=$((checked+1))
+
+        # Already reported by the subset check.
+        [[ -f $base/$name.failed ]] && continue
+
+        file=$base/$name.yaml
+        if [[ ! -f $file ]] && ! render "$target" "$renderer" "$ns" "$release" > "$file"; then
+            rm -f "$file"
+            broke "$label does not render"
+            continue
+        fi
+
+        got=$(grep -oE 'cni-exclusive(=|:[[:space:]]*)"?[A-Za-z]+' "$file" \
+              | sed -E 's/^cni-exclusive(=|:[[:space:]]*)"?//' | sort -u | paste -sd, -)
+        case $got in
+            false)
+                pass "$label: cni-exclusive=false" ;;
+            '')
+                fail "$label renders no cni-exclusive setting, so the chart default (exclusive) applies. Set cni.exclusive: false in its values.yaml" ;;
+            *)
+                fail "$label renders cni-exclusive=$got. It must be false, or Multus and every VM's secondary interface go with it" ;;
+        esac
+    done
+
+    [[ $checked -gt 0 ]] \
+        || fail "$dir has neither $entry nor a version directory, so cni-exclusive was checked nowhere"
+}
+
 check_render_all() {
     load_policy
-    local app line path renderer legacy ns found=0
+    local app line path renderer legacy ns cni found=0
 
     while read -r app; do
         [[ -n $app ]] || continue
 
         path=$(policy "$app" path)
-        [[ -n $path && -d $ROOT/$path/versions ]] || continue
+        cni=$(policy "$app" cniExclusive)
+        [[ -n $path && -d $ROOT/$path ]] || continue
+        # The lint applies with or without versions/, so it does not wait for the first
+        # version directory the way the subset check has to.
+        [[ -d $ROOT/$path/versions || $cni == false ]] || continue
 
         renderer=$(policy "$app" renderer)
         [[ -n $renderer ]] || renderer=kustomize
@@ -441,8 +525,13 @@ check_render_all() {
         [[ -n $line ]] || continue
         ns=$(cut -f3 <<< "$line")
 
-        found=1
-        check_render_dir "$ROOT/$path" "$renderer" "$legacy" "$ns" "$app"
+        if [[ -d $ROOT/$path/versions ]]; then
+            found=1
+            check_render_dir "$ROOT/$path" "$renderer" "$legacy" "$ns" "$app"
+        fi
+        if [[ $cni == false ]]; then
+            check_cni_exclusive_dir "$ROOT/$path" "$renderer" "$ns" "$app"
+        fi
     done < <(apps)
 
     # Said out loud, because a check that has never compared anything reports the same
@@ -463,6 +552,10 @@ case ${1:-all} in
     render)
         [[ $# -ge 2 ]] || die "usage: check.sh render <app-dir> [renderer] [compare-legacy] [namespace] [release]"
         check_render_dir "$2" "${3:-kustomize}" "${4:-true}" "${5:-}" "${6:-}"
+        ;;
+    cni)
+        [[ $# -ge 2 ]] || die "usage: check.sh cni <app-dir> [renderer] [namespace] [release]"
+        check_cni_exclusive_dir "$2" "${3:-helm}" "${4:-}" "${5:-}"
         ;;
     *)
         die "unknown check '$1'"
