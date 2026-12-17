@@ -42,6 +42,9 @@ jobs:
       - name: Application policy and versioned-directory render
         run: bash ci/check.sh
 
+      - name: Cilium bootstrap artifacts render
+        run: bash ci/cilium-artifacts.sh "$RUNNER_TEMP/artifacts"
+
   publish:
     name: build
     needs: validate
@@ -69,6 +72,18 @@ jobs:
         with:
           version: '>= 363.0.0'
 
+      - name: Install yq v4.53.6
+        env:
+          YQ_VERSION: v4.53.6
+          YQ_SHA256: c5f056448f973ae7d39b5401949648a78f2dc1947d6a8eb65be60d5c504b9385
+        run: |
+          yq --version 2>/dev/null | grep -q "version ${YQ_VERSION}$" && exit 0
+          curl --fail --silent --show-error --location \
+            --output /tmp/yq \
+            "https://github.com/mikefarah/yq/releases/download/${YQ_VERSION}/yq_linux_amd64"
+          echo "${YQ_SHA256}  /tmp/yq" | sha256sum --check --strict
+          sudo install -m 0755 /tmp/yq /usr/local/bin/yq
+
       - name: Build Kube Manifest
         run: |
           HOME=`pwd`
@@ -83,21 +98,8 @@ jobs:
           cp $HOME/.argo-apps/*.yaml $HOME/artifacts/apps/
 
           # Genesis applies raw Cilium before ArgoCD exists, so nothing in a cluster can
-          # render a version directory for it: one artifact per version, at
-          # cilium/<version dir>.yaml. The release name matches the Application's, which
-          # ArgoCD renders with when it takes over.
-          mkdir -p "$HOME/artifacts/cilium"
-          for version in "$HOME"/cni/cilium/versions/*/; do
-            key=$(basename "$version")
-            helm dependency build "$version"
-            helm template cilium "$version" -f "$version/values.yaml" -n kube-system \
-              > "$HOME/artifacts/cilium/$key.yaml"
-          done
-
-          # The legacy artifact, for clusters not yet on a version directory.
-          cd "$HOME/cni/cilium/"
-          helm dependency build
-          helm template . -f values.yaml -n kube-system > "$HOME/artifacts/cilium.yaml"
+          # render a version directory for it: cilium.yaml plus one artifact per version.
+          bash ci/cilium-artifacts.sh "$HOME/artifacts"
 
           find $HOME/artifacts -type f -exec sed -i 's/BRANCHREPLACEMENT/${{ github.ref_name }}/g' {} +
           find $HOME/artifacts/apps -type f -exec sed -i 's/BRANCHREPLACEMENT/${{ github.ref_name }}/g' {} +

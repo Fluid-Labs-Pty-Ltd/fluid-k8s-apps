@@ -102,4 +102,9 @@ interfaces. `ci/check.sh` checks every render, including this legacy path
 
 Genesis applies raw Cilium before ArgoCD exists, so CI renders one artifact per
 directory, published at `fluid-kube/<branch>/cilium/<directory>.yaml`. The legacy
-`fluid-kube/<branch>/cilium.yaml` is still published from this directory.
+`fluid-kube/<branch>/cilium.yaml` is still published from this directory. Both come
+from `ci/cilium-artifacts.sh`.
+
+The bucket is public, so the artifacts carry no Secrets. Before 1.15 every render
+generates the cilium and hubble CA keys. A cluster gets its own when ArgoCD first syncs
+`cilium`, and until then the agent runs and waits for the hubble cert files.

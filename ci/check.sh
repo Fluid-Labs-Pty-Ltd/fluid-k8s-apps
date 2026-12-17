@@ -477,15 +477,23 @@ check_cni_exclusive_dir() { # app-dir renderer [namespace] [release]
             continue
         fi
 
-        got=$(grep -oE 'cni-exclusive(=|:[[:space:]]*)"?[A-Za-z]+' "$file" \
-              | sed -E 's/^cni-exclusive(=|:[[:space:]]*)"?//' | sort -u | paste -sd, -)
+        # Every value is captured, not only words: Cilium parses it as a Go bool, so
+        # "1" and a bare --cni-exclusive both mean exclusive and must not slip past.
+        got=$(grep -oE 'cni-exclusive(=[^[:space:]"]*|:[[:space:]]*("[^"]*"|[^[:space:]]*)|[[:space:]"]|$)' "$file" \
+              | awk '{
+                    v = $0
+                    if (v ~ /^cni-exclusive[[:space:]"]*$/) { print "(bare flag)"; next }
+                    sub(/^cni-exclusive(=|:[[:space:]]*)/, "", v)
+                    gsub(/"/, "", v)
+                    print (v == "" ? "(empty)" : v)
+                }' | LC_ALL=C sort -u | paste -sd, -)
         case $got in
             false)
                 pass "$label: cni-exclusive=false" ;;
             '')
                 fail "$label renders no cni-exclusive setting, so the chart default (exclusive) applies. Set cni.exclusive: false in its values.yaml" ;;
             *)
-                fail "$label renders cni-exclusive=$got. It must be false, or Multus and every VM's secondary interface go with it" ;;
+                fail "$label renders cni-exclusive=$got. It must be false and only false, or Multus and every VM's secondary interface go with it" ;;
         esac
     done
 
