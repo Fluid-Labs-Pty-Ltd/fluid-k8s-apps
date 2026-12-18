@@ -751,6 +751,29 @@ R=$TMP/artifacts-dependency
 cilium_chart "$R/cni/cilium" 1.0.0 1.15.17 1.15.17
 cilium_chart "$R/cni/cilium/versions/1.14.19" 1.14.19 1.14.19 1.14.18
 artifacts_case 1 "$R" "a cilium dependency that disagrees with its directory fails" \
-    "error: $R/cni/cilium/versions/1.14.19/Chart.yaml: .dependencies[] | select(.name == \"cilium\") | .version is '1.14.18', but the directory says 1.14.19"
+    "error: $R/cni/cilium/versions/1.14.19/Chart.yaml: cilium dependency is '1.14.18', expected 1.14.19 for 1.14.19"
+
+R=$TMP/artifacts-revision
+cilium_chart "$R/cni/cilium" 1.14.19 1.14.19 1.14.19
+V=$R/cni/cilium/versions/1.14.19-1
+cilium_chart "$R/cni/cilium/versions/1.14.19" 1.14.19 1.14.19 1.14.19
+cilium_chart "$V" 1.14.19-1 1.14.19-1 1.14.19
+artifacts_case 0 "$R" "a config revision keeps its upstream dependency and gets a separate artifact" \
+    "ok    cilium/1.14.19.yaml" "ok    cilium/1.14.19-1.yaml"
+
+cilium_chart "$V" 1.14.19-1 1.14.19-1 1.14.19-1
+artifacts_case 1 "$R" "the revision suffix cannot leak into the upstream dependency" \
+    "is '1.14.19-1', expected 1.14.19 for 1.14.19-1"
+cilium_chart "$V" 1.14.19-1 1.14.19 1.14.19
+artifacts_case 1 "$R" "appVersion must include the revision" \
+    ".appVersion is '1.14.19', but the directory says 1.14.19-1"
+
+for suffix in 0 01 rc1 1-2; do
+    R=$TMP/artifacts-invalid-$suffix
+    key=1.14.19-$suffix
+    cilium_chart "$R/cni/cilium" 1.14.19 1.14.19 1.14.19
+    cilium_chart "$R/cni/cilium/versions/$key" "$key" "$key" 1.14.19
+    artifacts_case 1 "$R" "invalid revision $key fails" "invalid Cilium directory '$key'"
+done
 
 exit $rc

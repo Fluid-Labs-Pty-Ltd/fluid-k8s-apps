@@ -186,5 +186,6 @@ same script, so a problem fails the pull request rather than the publish.
   costs nothing: ArgoCD renders each cluster its own when it first syncs, and the agent
   starts without them, waiting for the hubble cert files.
 - **A version directory must match its chart.** The directory name is the version the
-  registry reads back, so `version`, `appVersion` and the `cilium` dependency in its
-  `Chart.yaml` must all equal it.
+  registry reads back, so `version` and `appVersion` must match it exactly. The
+  `cilium` dependency must match the upstream version without the optional
+  [configuration revision](../cni/cilium/Readme.md#configuration-revisions) suffix.

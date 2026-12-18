@@ -29,13 +29,20 @@ native() {
 # The registry reads a cluster's version back from the directory name, so a chart that
 # disagrees with it would run one version while every cluster on it reports another.
 check_labels() { # version-dir
-    local dir=$1 key field got
+    local dir=$1 key field got upstream
     key=$(basename "$dir")
-    for field in .version .appVersion '.dependencies[] | select(.name == "cilium") | .version'; do
+    # Only the wrapper carries the optional configuration revision.
+    [[ $key =~ ^([0-9]+\.[0-9]+\.[0-9]+)(-[1-9][0-9]*)?$ ]] \
+        || die "invalid Cilium directory '$key' (expected X.Y.Z or X.Y.Z-N with N >= 1)"
+    upstream=${BASH_REMATCH[1]}
+    for field in .version .appVersion; do
         got=$(yq "$field" "$(native "$dir/Chart.yaml")")
         [[ $got == "$key" ]] \
             || die "$dir/Chart.yaml: $field is '$got', but the directory says $key"
     done
+    got=$(yq '.dependencies[] | select(.name == "cilium") | .version' "$(native "$dir/Chart.yaml")")
+    [[ $got == "$upstream" ]] \
+        || die "$dir/Chart.yaml: cilium dependency is '$got', expected $upstream for $key"
 }
 
 render_to() { # chart-dir dest

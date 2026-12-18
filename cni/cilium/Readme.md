@@ -15,7 +15,9 @@ helm template . -f values.yaml -n kube-system
 
 ## Review a Cilium version update
 
-Keep `version`, `appVersion`, and the Cilium dependency version in `Chart.yaml` aligned.
+For an upstream release, set `version`, `appVersion` and the Cilium dependency version
+in `Chart.yaml` to the upstream version. For a configuration fix, follow the
+[revision convention](#configuration-revisions).
 To inspect changes in the upstream defaults:
 
 ```bash
@@ -62,6 +64,21 @@ A directory that has shipped is immutable: the registry reads a cluster's runnin
 version back from its path, so changing the content under an existing name changes what
 that version means for every cluster on it. Re-cut under a new directory name and
 registry row instead.
+
+### Configuration revisions
+
+To fix values such as MTU without upgrading Cilium, copy the shipped directory to
+`<upstream>-<N>`. Start at 1 and increment for each fix, without leading zeros.
+For example, copy `1.14.19` to `1.14.19-1`, update the values in the copy and set both
+wrapper fields (`version` and `appVersion`) to `1.14.19-1`. Keep the `cilium` dependency
+at `1.14.19`. CI publishes both artifacts separately.
+
+In fluid-cloud, use the full directory name as the version label and `artifactKey`.
+Keep the upstream major, minor, patch and `ruleKey` (here `1.14`) so the same-minor
+transition applies. Set the registry ordering field `prerelease` to `revision.0`
+for the original and `revision.N` for each fix. A null original would sort above
+its fixes. Verify the order before enabling a revision, for example
+`1.14.19 < 1.14.19-1 < 1.14.19-2 < 1.14.19-10 < 1.14.20`.
 
 ### Transitions
 
