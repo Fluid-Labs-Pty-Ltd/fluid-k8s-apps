@@ -1,0 +1,9 @@
+# Left behind when a cluster arrives here from a version issuing hubble certs from helm
+# (prune is off). This version generates them with the certgen CronJob instead.
+#
+# certgen runs with --ca-reuse-secret, so it adopts the existing cilium-ca rather than
+# minting a new CA, and it rewrites hubble-server-certs.
+v1|Secret|kube-system|cilium-ca
+v1|Secret|kube-system|hubble-server-certs
+# Unused since 1.14, when the separate hubble CA went away. Inert.
+v1|Secret|kube-system|hubble-ca-secret

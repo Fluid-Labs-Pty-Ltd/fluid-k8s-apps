@@ -5,6 +5,8 @@ Run everything locally before pushing:
 ```sh
 bash ci/tests/run.sh    # proves the checks can actually fail
 bash ci/check.sh        # the checks themselves
+bash ci/check.sh cni cni/cilium helm kube-system cilium   # the cni-exclusive lint alone
+bash ci/cilium-artifacts.sh /tmp/artifacts                 # the Cilium bootstrap artifacts
 ```
 
 Needs `kubectl`, `yq`, and `helm` for helm-rendered apps. Works from Git Bash on
@@ -14,11 +16,18 @@ Helm charts are copied into the check's temporary work directory before
 `helm dependency build` runs, so local checks do not leave `Chart.lock` or
 `charts/` under the source chart.
 
-`ci/tests/run.sh` covers three groups: the checked-in render fixtures, which pin the
-identity format byte for byte against a `.allowed-removals` file; whole-repo cases built
-at run time under `FLUID_REPO_ROOT`, which pin behaviour where the precondition is the
-point of the case; and the helm path, via a stub `helm` in `ci/tests/bin` so the
-arguments and the legacy entry file are testable without a network or a real chart.
+`ci/tests/run.sh` covers five groups:
+
+- the checked-in render fixtures, which pin the identity format byte for byte against a
+  `.allowed-removals` file;
+- whole-repo cases built at run time under `FLUID_REPO_ROOT`, which pin behaviour where
+  the precondition is the point of the case;
+- the helm path, via a stub `helm` in `ci/tests/bin`, so the arguments and the legacy
+  entry file are testable without a network or a real chart;
+- the cni-exclusive lint, through the same stub. A chart's `.stub-raw` is emitted
+  verbatim, which lets each case render the setting in each form the chart has used;
+- `cilium-artifacts.sh`, through the same stub: no Secret reaches an artifact, and a
+  version directory that disagrees with its chart fails.
 
 Exit `0` clean, `1` a policy violation, `2` broken tooling or a repo the checks could
 not read — a directory that will not render, a manifest yq cannot parse, a missing
@@ -61,6 +70,18 @@ the same list, without either side needing the other's access.
   least the resources its siblings and the pre-versions path do, and must render at
   least one resource — `kubectl kustomize` exits 0 on a kustomization that resolves to
   nothing, so an empty version would otherwise report `ok`.
+- **`cniExclusive: false` apps never render an exclusive CNI.** Every render of the app,
+  both the pre-versions path and each `versions/<ver>/`, must carry
+  `cni-exclusive=false`. A render with no setting fails too, because Cilium's chart
+  defaults to exclusive. An exclusive Cilium removes Multus' config, and VMs lose
+  their secondary interfaces with nothing failing until one is needed. The check
+  reads the rendered output, not `values.yaml`, because the chart has moved the
+  setting between versions: an agent argument in 1.12, the `cni-install.sh` postStart
+  in 1.13, `cilium-config` from 1.14. Unlike the subset check, it runs whether or not
+  the app has a `versions/` directory. It reuses the renders the subset check already
+  made, so the chart is rendered once per run. Only `false` is accepted as a value, and
+  every rendered value is read: Cilium parses it as a Go bool, so `1` or a bare
+  `--cni-exclusive` beside a `false` still fails.
 
 `renderer` is `kustomize` unless stated, and selects the file treated as the
 pre-versions render: `kustomization.yaml` for kustomize, `Chart.yaml` for helm. Keyed
@@ -152,3 +173,19 @@ old version rendered and the new one does not:
 
 Record the outcome in `.allowed-removals` next to the version that drops them, so the
 review is visible in the same diff as the change it justifies.
+
+## Cilium bootstrap artifacts
+
+Genesis applies raw Cilium before ArgoCD exists, so `build.yaml` publishes rendered
+manifests through `ci/cilium-artifacts.sh`: `cilium.yaml` from `cni/cilium`, and
+`cilium/<dir>.yaml` from each `cni/cilium/versions/<dir>/`. The validate job runs the
+same script, so a problem fails the pull request rather than the publish.
+
+- **No Secret is published.** The bucket is public, and before 1.15 each render
+  generates the cilium and hubble CA keys (`tls.auto.method: helm`). Leaving them out
+  costs nothing: ArgoCD renders each cluster its own when it first syncs, and the agent
+  starts without them, waiting for the hubble cert files.
+- **A version directory must match its chart.** The directory name is the version the
+  registry reads back, so `version` and `appVersion` must match it exactly. The
+  `cilium` dependency must match the upstream version without the optional
+  [configuration revision](../cni/cilium/Readme.md#configuration-revisions) suffix.
