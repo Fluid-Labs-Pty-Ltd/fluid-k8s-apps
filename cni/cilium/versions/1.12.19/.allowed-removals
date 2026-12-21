@@ -1,0 +1,14 @@
+# Left behind only when a cluster moves back here from a newer version (prune is off).
+#
+# Added in 1.13. Read-only RBAC for the agent, harmless once unused.
+rbac.authorization.k8s.io/v1|Role|kube-system|cilium-config-agent
+rbac.authorization.k8s.io/v1|RoleBinding|kube-system|cilium-config-agent
+#
+# 1.15.17's hubble certgen (tls.auto.method: cronJob). This version issues hubble certs
+# from helm instead, and a surviving CronJob would keep rewriting them: delete these by
+# hand as part of moving back.
+batch/v1|CronJob|kube-system|hubble-generate-certs
+batch/v1|Job|kube-system|hubble-generate-certs
+rbac.authorization.k8s.io/v1|ClusterRole|-|hubble-generate-certs
+rbac.authorization.k8s.io/v1|ClusterRoleBinding|-|hubble-generate-certs
+v1|ServiceAccount|kube-system|hubble-generate-certs

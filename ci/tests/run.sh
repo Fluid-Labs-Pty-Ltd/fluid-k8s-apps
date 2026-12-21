@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# Fixture tests for ci/check.sh.
+# Fixture tests for ci/check.sh and ci/cilium-artifacts.sh.
 #
 # These exist because most of what check.sh asserts is inert until some condition holds
 # — an app grows a versions/ directory, a policy entry goes stale, a manifest stops
@@ -550,5 +550,230 @@ printf 'widgets.example.com\n' > "$D/versions/v1/.stub-crds"
 helm_case 1 "$D" "a version dropping a CRD fails, so --include-crds is in effect" kube-system app \
     "FAIL  $D/versions/v2 renders a subset" \
     "v1|ConfigMap|kube-system|widgets.example.com"
+
+# ------------------------------------------------------------ cni-exclusive lint
+
+echo "-- cni-exclusive"
+
+# The three places the Cilium chart has rendered the setting: cilium-config (1.14+),
+# the agent argument (1.12), and the cni-install.sh postStart command (1.13).
+cni_raw() { # dir form value
+    case $2 in
+        configmap) printf -- '---\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: cilium-config\ndata:\n  cni-exclusive: "%s"\n' "$3" ;;
+        arg)       printf -- '---\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: agent-args\ndata:\n  args: "--cni-exclusive=%s"\n' "$3" ;;
+        poststart) printf -- '---\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: agent-hook\ndata:\n  command: "/cni-install.sh --enable-debug=false --cni-exclusive=%s --log-file=/var/run/cilium/cilium-cni.log"\n' "$3" ;;
+        bare)      printf -- '---\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: agent-args\ndata:\n  args: "--cni-exclusive --enable-ipv4=true"\n' ;;
+    esac >> "$1/.stub-raw"
+}
+
+cni_case() { # want-exit dir description [expected-substring...]
+    local want=$1 dir=$2 desc=$3; shift 3
+    local out status
+    out=$(PATH="$STUB_BIN:$PATH" bash "$CI/check.sh" cni "$dir" helm kube-system cilium 2>&1)
+    status=$?
+    check "$want" "$desc" "$out" "$status" "$@"
+}
+
+D=$TMP/cni-forms
+helm_chart "$D"
+helm_chart "$D/versions/v1"
+helm_chart "$D/versions/v2"
+cni_raw "$D" configmap false
+cni_raw "$D/versions/v1" arg false
+cni_raw "$D/versions/v2" poststart false
+cni_case 0 "$D" "cni-exclusive=false passes in every form the chart has rendered it" \
+    "ok    $D: cni-exclusive=false" \
+    "ok    $D/versions/v1: cni-exclusive=false" \
+    "ok    $D/versions/v2: cni-exclusive=false"
+
+# Leaving the value out is the failure the lint exists for: the chart default is true.
+D=$TMP/cni-missing
+helm_chart "$D" alpha
+helm_chart "$D/versions/v1" alpha
+cni_raw "$D" configmap false
+cni_case 1 "$D" "a version rendering no cni-exclusive setting fails" \
+    "ok    $D: cni-exclusive=false" \
+    "FAIL  $D/versions/v1 renders no cni-exclusive setting"
+
+D=$TMP/cni-true
+helm_chart "$D"
+cni_raw "$D" arg true
+cni_case 1 "$D" "the legacy path rendering cni-exclusive=true fails" \
+    "FAIL  $D renders cni-exclusive=true"
+
+D=$TMP/cni-mixed
+helm_chart "$D"
+cni_raw "$D" configmap false
+cni_raw "$D" arg true
+cni_case 1 "$D" "a render carrying both values fails" \
+    "FAIL  $D renders cni-exclusive=false,true"
+
+# Cilium reads the setting as a Go bool, so 1 is exclusive. A lint matching only words
+# saw just the false here and passed.
+D=$TMP/cni-numeric
+helm_chart "$D"
+cni_raw "$D" configmap false
+cni_raw "$D" arg 1
+cni_case 1 "$D" "false alongside a numeric 1 fails" \
+    "FAIL  $D renders cni-exclusive=1,false"
+
+D=$TMP/cni-numeric-only
+helm_chart "$D"
+cni_raw "$D" configmap 0
+cni_case 1 "$D" "a numeric 0 is reported as itself, not as a missing setting" \
+    "FAIL  $D renders cni-exclusive=0"
+
+D=$TMP/cni-empty
+helm_chart "$D"
+cni_raw "$D" arg ""
+cni_case 1 "$D" "an empty value fails" \
+    "FAIL  $D renders cni-exclusive=(empty)"
+
+# A bool flag given with no value is true.
+D=$TMP/cni-bare
+helm_chart "$D"
+cni_raw "$D" configmap false
+cni_raw "$D" bare
+cni_case 1 "$D" "a bare --cni-exclusive flag alongside false fails" \
+    "FAIL  $D renders cni-exclusive=(bare flag),false"
+
+# Wired from the policy, with no versions/ present: the state an app is in before its
+# first version directory, when the subset check has nothing to compare.
+R=$(repo cni-policy)
+cat > "$R/ci/app-policy.yaml" <<'EOF'
+version: 1
+applications:
+  cni-app:
+    path: cni-app
+    renderer: helm
+    risk: outage
+    prune: false
+    cniExclusive: false
+    rationale: fixture
+EOF
+app_manifest "$R" cni-app cni-app kube-system false
+helm_chart "$R/cni-app"
+out=$(PATH="$STUB_BIN:$PATH" FLUID_REPO_ROOT=$R bash "$CI/check.sh" 2>&1)
+status=$?
+check 1 "cniExclusive: false lints the app with no versions/ directory" "$out" "$status" \
+    "FAIL  $R/cni-app renders no cni-exclusive setting"
+
+# The lint reads the renders the subset check already made rather than running helm
+# twice: legacy plus one version is two templates, not four.
+mkdir -p "$R/cni-app/versions"
+helm_chart "$R/cni-app/versions/v1"
+cni_raw "$R/cni-app" configmap false
+cni_raw "$R/cni-app/versions/v1" configmap false
+: > "$TMP/helm.log"
+out=$(PATH="$STUB_BIN:$PATH" HELM_LOG=$TMP/helm.log FLUID_REPO_ROOT=$R bash "$CI/check.sh" 2>&1)
+status=$?
+check 0 "the lint passes once every render is cni-exclusive=false" "$out" "$status" \
+    "ok    $R/cni-app/versions/v1" \
+    "ok    $R/cni-app: cni-exclusive=false" \
+    "ok    $R/cni-app/versions/v1: cni-exclusive=false"
+templates=$(grep -c '^template ' "$TMP/helm.log")
+if [[ $templates -eq 2 ]]; then
+    report ok "the lint reuses the subset check's renders" ""
+else
+    report fail "the lint reuses the subset check's renders" "helm template ran $templates times, want 2"
+fi
+
+R=$(policy_repo cni-true-policy <<'EOF'
+version: 1
+applications:
+  app:
+    path: app
+    risk: low
+    prune: true
+    cniExclusive: true
+    rationale: fixture
+EOF
+)
+repo_case 1 "$R" "cniExclusive: true is rejected rather than read as a lint switch" \
+    "FAIL  app: ci/app-policy.yaml cniExclusive may only be false, got 'true'"
+
+# ------------------------------------------------------- cilium bootstrap artifacts
+
+echo "-- cilium artifacts"
+
+cilium_chart() { # dir version appVersion dependency-version
+    mkdir -p "$1"
+    printf 'apiVersion: v2\nname: cilium\nversion: %s\nappVersion: "%s"\ndependencies:\n  - name: cilium\n    version: %s\n    repository: https://helm.cilium.io/\n' \
+        "$2" "$3" "$4" > "$1/Chart.yaml"
+    : > "$1/values.yaml"
+    echo cilium-config > "$1/.stub"
+}
+
+# What the 1.12–1.14 charts render with tls.auto.method: helm.
+secret_raw() { # dir
+    printf -- '---\napiVersion: v1\nkind: Secret\nmetadata:\n  name: cilium-ca\n  namespace: kube-system\ndata:\n  ca.crt: Y2VydA==\n  ca.key: a2V5\n' >> "$1/.stub-raw"
+}
+
+artifacts_case() { # want-exit root description [expected-substring...]
+    local want=$1 root=$2 desc=$3; shift 3
+    local out status
+    out=$(PATH="$STUB_BIN:$PATH" FLUID_REPO_ROOT=$root bash "$CI/cilium-artifacts.sh" "$root/out" 2>&1)
+    status=$?
+    check "$want" "$desc" "$out" "$status" "$@"
+}
+
+R=$TMP/artifacts-ok
+cilium_chart "$R/cni/cilium" 1.0.0 1.12.5 1.12.5
+cilium_chart "$R/cni/cilium/versions/1.12.5" 1.12.5 1.12.5 1.12.5
+cilium_chart "$R/cni/cilium/versions/1.13.18" 1.13.18 1.13.18 1.13.18
+secret_raw "$R/cni/cilium"
+secret_raw "$R/cni/cilium/versions/1.12.5"
+artifacts_case 0 "$R" "every directory is published, at cilium.yaml and cilium/<dir>.yaml" \
+    "ok    cilium/1.12.5.yaml" \
+    "ok    cilium/1.13.18.yaml" \
+    "ok    cilium.yaml"
+leaked=$(grep -l 'kind: Secret' "$R/out/cilium.yaml" "$R/out/cilium/"*.yaml 2>/dev/null)
+kept=$(grep -L 'name: cilium-config' "$R/out/cilium.yaml" "$R/out/cilium/"*.yaml 2>/dev/null)
+if [[ -z $leaked && -z $kept ]]; then
+    report ok "no published artifact carries a Secret, and the rest of the render is kept" ""
+else
+    report fail "no published artifact carries a Secret, and the rest of the render is kept" \
+        "with a Secret: ${leaked:-none}; missing cilium-config: ${kept:-none}"
+fi
+if [[ ! -e $R/cni/cilium/charts && ! -e $R/cni/cilium/versions/1.12.5/Chart.lock ]]; then
+    report ok "the render leaves no dependency build in the source tree" ""
+else
+    report fail "the render leaves no dependency build in the source tree" "$(ls -R "$R/cni/cilium")"
+fi
+
+R=$TMP/artifacts-version
+cilium_chart "$R/cni/cilium" 1.0.0 1.15.17 1.15.17
+cilium_chart "$R/cni/cilium/versions/1.14.19" 1.14.18 1.14.19 1.14.19
+artifacts_case 1 "$R" "a chart version that disagrees with its directory fails" \
+    "error: $R/cni/cilium/versions/1.14.19/Chart.yaml: .version is '1.14.18', but the directory says 1.14.19"
+
+R=$TMP/artifacts-dependency
+cilium_chart "$R/cni/cilium" 1.0.0 1.15.17 1.15.17
+cilium_chart "$R/cni/cilium/versions/1.14.19" 1.14.19 1.14.19 1.14.18
+artifacts_case 1 "$R" "a cilium dependency that disagrees with its directory fails" \
+    "error: $R/cni/cilium/versions/1.14.19/Chart.yaml: cilium dependency is '1.14.18', expected 1.14.19 for 1.14.19"
+
+R=$TMP/artifacts-revision
+cilium_chart "$R/cni/cilium" 1.14.19 1.14.19 1.14.19
+V=$R/cni/cilium/versions/1.14.19-1
+cilium_chart "$R/cni/cilium/versions/1.14.19" 1.14.19 1.14.19 1.14.19
+cilium_chart "$V" 1.14.19-1 1.14.19-1 1.14.19
+artifacts_case 0 "$R" "a config revision keeps its upstream dependency and gets a separate artifact" \
+    "ok    cilium/1.14.19.yaml" "ok    cilium/1.14.19-1.yaml"
+
+cilium_chart "$V" 1.14.19-1 1.14.19-1 1.14.19-1
+artifacts_case 1 "$R" "the revision suffix cannot leak into the upstream dependency" \
+    "is '1.14.19-1', expected 1.14.19 for 1.14.19-1"
+cilium_chart "$V" 1.14.19-1 1.14.19 1.14.19
+artifacts_case 1 "$R" "appVersion must include the revision" \
+    ".appVersion is '1.14.19', but the directory says 1.14.19-1"
+
+for suffix in 0 01 rc1 1-2; do
+    R=$TMP/artifacts-invalid-$suffix
+    key=1.14.19-$suffix
+    cilium_chart "$R/cni/cilium" 1.14.19 1.14.19 1.14.19
+    cilium_chart "$R/cni/cilium/versions/$key" "$key" "$key" 1.14.19
+    artifacts_case 1 "$R" "invalid revision $key fails" "invalid Cilium directory '$key'"
+done
 
 exit $rc

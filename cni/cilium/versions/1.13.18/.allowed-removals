@@ -1,0 +1,10 @@
+# Left behind only when a cluster moves back here from 1.15.17 (prune is off).
+#
+# 1.15.17's hubble certgen (tls.auto.method: cronJob). This version issues hubble certs
+# from helm instead, and a surviving CronJob would keep rewriting them: delete these by
+# hand as part of moving back.
+batch/v1|CronJob|kube-system|hubble-generate-certs
+batch/v1|Job|kube-system|hubble-generate-certs
+rbac.authorization.k8s.io/v1|ClusterRole|-|hubble-generate-certs
+rbac.authorization.k8s.io/v1|ClusterRoleBinding|-|hubble-generate-certs
+v1|ServiceAccount|kube-system|hubble-generate-certs

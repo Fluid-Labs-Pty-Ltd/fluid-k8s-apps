@@ -28,6 +28,10 @@
 #                   synced by hand. Such an entry declares no prune (there is no
 #                   automated prune to classify), and CI fails if the manifest gains an
 #                   automated block. Absent means automated.
+#
+# cniExclusive: false   every render of the app, the pre-versions path and each
+#                       versions/<ver>/, must carry cni-exclusive=false. Only false is
+#                       accepted. For Cilium, whose chart defaults to exclusive.
 
 version: 1
 
@@ -64,6 +68,9 @@ applications:
     renderer: helm
     risk: outage
     prune: false
+    # Multus is the secondary CNI. An exclusive Cilium removes its config, and VMs lose
+    # their layer-2 interfaces with nothing failing until one is needed.
+    cniExclusive: false
     rationale: >-
       Primary CNI. Total cluster outage, and unreachable to repair.
 
