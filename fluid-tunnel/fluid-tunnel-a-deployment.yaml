@@ -60,6 +60,19 @@ spec:
           ports:
             - name: udp
               containerPort: 4242
+          # Ready means on the overlay: either lighthouse answers through this pod's own tunnel.
+          # -I nebula1 stops the ping leaving via the node, which runs Nebula on the same overlay.
+          # Readiness only: a liveness probe would restart the tunnel whenever a remote peer is down.
+          readinessProbe:
+            exec:
+              command:
+                - sh
+                - -c
+                - "ping -I nebula1 -c 1 -W 2 100.80.0.1 || ping -I nebula1 -c 1 -W 2 100.80.0.2"
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            timeoutSeconds: 6
+            failureThreshold: 3
           volumeMounts:
             - mountPath: /dev/net/tun
               name: dev-tun
