@@ -11,8 +11,12 @@ spec:
   selector:
     matchLabels:
       io.fluidhq.service: fluid-tunnel-b
+  # Never surge: a second pod would join the overlay with the same Nebula identity and IP.
   strategy:
     type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 0
+      maxUnavailable: 1
   template:
     metadata:
       labels:
