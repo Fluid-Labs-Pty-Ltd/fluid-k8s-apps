@@ -8,7 +8,6 @@ spec:
   certificateRotateStrategy: {}
   configuration:
     developerConfiguration:
-      useEmulation: true
       featureGates: 
         - VMLiveUpdateFeatures
         - ExpandDisks
