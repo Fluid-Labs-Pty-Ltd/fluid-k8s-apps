@@ -5,8 +5,28 @@ second replica stays Pending, so the app never becomes healthy.
 
 | App            | What to do                                                             |
 | -------------- | ---------------------------------------------------------------------- |
-| metrics-server | Nothing. Git only prefers different nodes, so both replicas can share one. |
+| metrics-server | New clusters: nothing. Existing clusters: one manual step, as below.     |
 | cilium         | Set the operator to one replica on that cluster, as below.             |
+
+## metrics-server
+
+Git only prefers different nodes, so both replicas can share one. A cluster that ran the
+older version, which required different nodes, gets stuck when it picks up this change:
+Kubernetes applies the old pod's rule to the new pods too, so they stay Pending.
+
+If that happens, run this once. `kubectl top` and autoscaling metrics are unavailable
+while it runs:
+
+```bash
+kubectl -n kube-system scale deployment metrics-server --replicas=0
+kubectl -n kube-system wait --for=delete pod -l k8s-app=metrics-server --timeout=60s
+kubectl -n kube-system scale deployment metrics-server --replicas=2
+kubectl -n kube-system rollout status deployment metrics-server
+```
+
+With Self Heal on, Argo CD may scale it back to 2 first, which is fine. Do not rely on
+deleting the old pod instead: its ReplicaSet can recreate it before the new pods are
+scheduled.
 
 ## Cilium operator
 
