@@ -8,10 +8,10 @@ metadata:
 data:
   accounts.fluid: login
   accounts.maestro: apiKey
-  resource.exlusions: |
+  resource.exclusions: |
     - apiGroups:
         - cilium.io
       kinds:
-        - CiliumIndentity
+        - CiliumIdentity
       clusters:
         - "*"
