@@ -46,8 +46,8 @@ the same list, without either side needing the other's access.
 - **Every entry's schema, on every run.** Field values are checked against their
   allowed sets and unknown keys are rejected, because a misspelled key reads as absent
   — `compareLagacy: false` is `compareLegacy: true`. This runs unconditionally: gating
-  it behind "the app has a `versions/` directory" left the whole schema unchecked,
-  since no app has one yet.
+  it behind "the app has a `versions/` directory" would leave every app without one
+  unchecked.
 - **`prune` matches the classification**, in both directions. An Application with no
   entry fails, and an entry with no Application fails — a stale classification is how
   a file like this stops being believed.

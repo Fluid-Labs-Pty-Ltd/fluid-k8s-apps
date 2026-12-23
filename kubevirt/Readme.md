@@ -1,5 +1,42 @@
 # KubeVirt
 
+## Version directories
+
+A cluster changes KubeVirt version by having its `kubevirt` Application's
+`spec.source.path` patched from `kubevirt` to `kubevirt/versions/<label>`, the same
+mechanism as every other cluster app. The fluid-cloud component registry names the
+directory by `artifactKey`, which is the directory name.
+
+The label is compound, `kv<KubeVirt version>-cdi<CDI version>`, because both operators
+ship from this one Application and their version numbers do not track each other: the
+same KubeVirt can run with a different CDI on each branch. The version users select is
+KubeVirt's.
+
+| Directory            | Content                         | Why                                                                   |
+| -------------------- | ------------------------------- | --------------------------------------------------------------------- |
+| `kv1.4.0-cdi1.62.0`  | dev's `kubevirt/`, byte for byte | Dev's legacy version. Moving a dev cluster to it must change nothing. |
+
+This directory (`kubevirt`) stays as the legacy path: it is what every cluster not yet
+moved runs, and what new clusters start on. Do not change its manifests while any cluster
+is still on it, or it stops matching its version directory.
+
+A directory that has shipped is immutable: the registry reads a cluster's running version
+back from its path, and self-heal applies an edit to every cluster on that path. Add a new
+directory and registry row instead.
+
+Each directory holds its own copy of the local manifests, since Kustomize refuses files
+from outside the directory it builds. `ci/check.sh` compares which resources each
+directory renders, not their content, so check a new directory against the one it was
+copied from:
+
+```bash
+diff <(kubectl kustomize kubevirt) <(kubectl kustomize kubevirt/versions/kv1.4.0-cdi1.62.0)
+```
+
+`prune` is off for KubeVirt, so a resource a version stops rendering stays on the cluster.
+Declare it in that directory's `.allowed-removals` after the orphan review in
+[ci/README.md](../ci/README.md#orphan-review).
+
 ## Software emulation (`useEmulation`)
 
 KubeVirt needs `/dev/kvm` on the nodes. Where the nodes are themselves VMs without
@@ -7,7 +44,8 @@ nested virtualization, as on the AWS test clusters, VMs only start with software
 emulation turned on. Emulation is slow, so leave it off everywhere else.
 
 It is set per cluster, on the live `KubeVirt` resource. Do not set it in
-`kubevirt-cr.yaml`: every cluster on the branch would get it. The `kubevirt` Application
+any `kubevirt-cr.yaml`, here or in a version directory: every cluster on that path would
+get it. The `kubevirt` Application
 (`.argo-apps/kubevirt.yaml`) ignores this one field, so that sync and self-heal leave
 the patched value alone.
 
