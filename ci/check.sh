@@ -90,8 +90,8 @@ policy() { # app field
 }
 
 # Every entry, unconditionally. Reading these only inside the render loop meant an app
-# with no versions/ directory — which is all of them today — had its renderer,
-# compareLegacy and key spelling validated by nothing.
+# with no versions/ directory had its renderer, compareLegacy and key spelling
+# validated by nothing.
 validate_policy() {
     local app keys path renderer legacy prune risk sync cni k
     # Not tab-delimited: tab is IFS whitespace, so read collapses runs of it and an
