@@ -28,3 +28,14 @@ spec:
       selfHeal: true
     syncOptions:
       - CreateNamespace=true
+      - RespectIgnoreDifferences=true
+  # useEmulation is set per cluster, by patching the live CR on clusters whose nodes have no
+  # /dev/kvm (see kubevirt/Readme.md). Git does not set it. Ignore it so sync and selfHeal leave
+  # the patched value alone.
+  ignoreDifferences:
+    - group: kubevirt.io
+      kind: KubeVirt
+      name: kubevirt
+      namespace: kubevirt
+      jsonPointers:
+        - /spec/configuration/developerConfiguration/useEmulation
