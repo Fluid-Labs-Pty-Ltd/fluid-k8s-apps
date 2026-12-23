@@ -1,0 +1,22 @@
+# Upstream requires the two replicas to be on different nodes, so on a single-node cluster
+# the second stays Pending. Prefer it instead: they still spread where there is a choice.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: metrics-server
+  namespace: kube-system
+spec:
+  template:
+    spec:
+      affinity:
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution: null
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                labelSelector:
+                  matchLabels:
+                    k8s-app: metrics-server
+                namespaces:
+                  - kube-system
+                topologyKey: kubernetes.io/hostname
