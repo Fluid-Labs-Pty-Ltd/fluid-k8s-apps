@@ -7,3 +7,15 @@ resources:
   - https://github.com/kubevirt/containerized-data-importer/releases/download/v1.62.0/cdi-cr.yaml
   - kubevirt-cr.yaml
   - fluidhq-vnc-clusterrole.yaml
+patches:
+  # The CDI operator removes v1alpha1 from its own CRD. Leaving it in git makes Argo CD and the
+  # operator overwrite each other. The test op fails the build if the version order changes.
+  - target:
+      kind: CustomResourceDefinition
+      name: cdis\.cdi\.kubevirt\.io
+    patch: |
+      - op: test
+        path: /spec/versions/0/name
+        value: v1alpha1
+      - op: remove
+        path: /spec/versions/0
