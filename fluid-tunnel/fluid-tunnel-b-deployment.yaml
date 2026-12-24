@@ -11,12 +11,10 @@ spec:
   selector:
     matchLabels:
       io.fluidhq.service: fluid-tunnel-b
-  # Never surge: a second pod would join the overlay with the same Nebula identity and IP.
+  # Recreate waits for the old pod to stop: two pods would share one Nebula identity and IP.
+  # RollingUpdate with maxSurge 0 is not enough, as it does not wait for termination.
   strategy:
-    type: RollingUpdate
-    rollingUpdate:
-      maxSurge: 0
-      maxUnavailable: 1
+    type: Recreate
   template:
     metadata:
       labels:
