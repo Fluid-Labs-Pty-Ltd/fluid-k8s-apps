@@ -4,6 +4,9 @@ metadata:
   labels:
     io.fluidhq.service: fluid-tunnel-a
     io.fluidhq.spread: fluid-tunnel
+  annotations:
+    # ArgoCD waits for a to be Healthy before it syncs b, so a bad change cannot stop both tunnels.
+    argocd.argoproj.io/sync-wave: "0"
   name: fluid-tunnel-a
 spec:
   replicas: 1
@@ -11,8 +14,10 @@ spec:
   selector:
     matchLabels:
       io.fluidhq.service: fluid-tunnel-a
+  # Recreate waits for the old pod to stop: two pods would share one Nebula identity and IP.
+  # RollingUpdate with maxSurge 0 is not enough, as it does not wait for termination.
   strategy:
-    type: RollingUpdate
+    type: Recreate
   template:
     metadata:
       labels:
@@ -56,6 +61,19 @@ spec:
           ports:
             - name: udp
               containerPort: 4242
+          # Ready means on the overlay: either lighthouse answers through this pod's own tunnel.
+          # -I nebula1 stops the ping leaving via the node, which runs Nebula on the same overlay.
+          # Readiness only: a liveness probe would restart the tunnel whenever a remote peer is down.
+          readinessProbe:
+            exec:
+              command:
+                - sh
+                - -c
+                - "ping -I nebula1 -c 1 -W 2 100.80.0.1 || ping -I nebula1 -c 1 -W 2 100.80.0.2"
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            timeoutSeconds: 6
+            failureThreshold: 3
           volumeMounts:
             - mountPath: /dev/net/tun
               name: dev-tun
