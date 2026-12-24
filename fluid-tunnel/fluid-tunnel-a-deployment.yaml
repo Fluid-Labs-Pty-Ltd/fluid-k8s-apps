@@ -4,6 +4,9 @@ metadata:
   labels:
     io.fluidhq.service: fluid-tunnel-a
     io.fluidhq.spread: fluid-tunnel
+  annotations:
+    # ArgoCD waits for a to be Healthy before it syncs b, so a bad change cannot stop both tunnels.
+    argocd.argoproj.io/sync-wave: "0"
   name: fluid-tunnel-a
 spec:
   replicas: 1
