@@ -122,10 +122,14 @@ nothing.
 | `cluster-network-addons` | `cluster-network-addons/versions/0.85.0` |
 | `cni/cilium`             | `cni/cilium/versions/1.15.17`            |
 | `contour`                | `contour/versions/1.23.2`                |
+| `fluid-telemetry`        | `fluid-telemetry/versions/0.165.0`       |
 | `kubevirt`               | `kubevirt/versions/kv1.4.0-cdi1.62.0`    |
 | `longhorn`               | `longhorn/versions/1.4.0`                |
 | `metallb`                | `metallb/versions/0.13.7`                |
 | `metrics-server`         | `metrics-server/versions/0.7.0`          |
+
+`fluid-telemetry` is named by its OpenTelemetry Collector version: the image tags in
+`values.yaml` and `appVersion` in `Chart.yaml`, not the chart's own `version`.
 
 - **A directory that has shipped is immutable.** Self-heal applies an edit to every cluster
   on that path. Add a new directory and registry row instead.
