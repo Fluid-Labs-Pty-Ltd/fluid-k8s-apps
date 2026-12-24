@@ -110,6 +110,35 @@ name.
 An entry marked `review: pending` records a classification nobody has decided yet. The
 value there is what CI enforces today, not a settled position.
 
+## Legacy version directories
+
+Each app below has a version directory holding exactly what its legacy path runs on `dev`,
+so the fluid-cloud registry can name that version. Moving a dev cluster to it must change
+nothing.
+
+| Legacy path              | Version directory                        |
+| ------------------------ | ---------------------------------------- |
+| `argocd`                 | `argocd/versions/2.14.12`                |
+| `cluster-network-addons` | `cluster-network-addons/versions/0.85.0` |
+| `cni/cilium`             | `cni/cilium/versions/1.15.17`            |
+| `contour`                | `contour/versions/1.23.2`                |
+| `kubevirt`               | `kubevirt/versions/kv1.4.0-cdi1.62.0`    |
+| `longhorn`               | `longhorn/versions/1.4.0`                |
+| `metallb`                | `metallb/versions/0.13.7`                |
+| `metrics-server`         | `metrics-server/versions/0.7.0`          |
+
+- **A directory that has shipped is immutable.** Self-heal applies an edit to every cluster
+  on that path. Add a new directory and registry row instead.
+- **Do not change a legacy path while any cluster is still on it**, or it stops matching
+  its version directory.
+
+`check.sh` compares which resources each directory renders, not their content. To compare
+the content of a Kustomize app, expect no output from:
+
+```bash
+diff <(kubectl kustomize metallb) <(kubectl kustomize metallb/versions/0.13.7)
+```
+
 ## Why a version may not render a subset
 
 ArgoCD deletes what a source path stops rendering. A cluster moving from one version
