@@ -1,0 +1,15 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - github.com/metallb/metallb//config/native?ref=v0.13.7
+  - limitrange.yaml
+  - metallb-l2advertisement.yaml
+patches:
+  # Upstream ships an expired placeholder CA here. MetalLB writes its own into both CRDs, so
+  # leaving it in git makes Argo CD and MetalLB overwrite each other.
+  - target:
+      kind: CustomResourceDefinition
+      name: (addresspools|bgppeers)\.metallb\.io
+    patch: |
+      - op: remove
+        path: /spec/conversion/webhook/clientConfig/caBundle

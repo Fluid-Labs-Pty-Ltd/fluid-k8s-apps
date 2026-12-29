@@ -1,0 +1,3 @@
+# The version directories are separate charts. Leaving them in would package them into
+# the legacy chart's files on every render.
+versions/
